@@ -3031,6 +3031,10 @@ float4 PS_FxComposite(FULL_OUT input) : SV_Target
     // The actor's live head bone, found by this collect's anchor pre-pass
     // (null outside one, or when there is none).
     static thread_local RE::NiAVObject* s_liveHeadNode    = nullptr;
+    // The vertical RaceMenu/NiOverride offset between the race skeleton's
+    // authored head and the classic pose's head. Static body/armor pieces
+    // without a bone list do not receive it through a skin palette.
+    static thread_local float s_staticSkinOffsetZ = 0.0f;
 
     // Set once a body-skin geom binds a real (>32px) diffuse; a later body-skin
     // geom with an unrecoverable placeholder then drops as a duplicate (see
@@ -3079,6 +3083,7 @@ float4 PS_FxComposite(FULL_OUT input) : SV_Target
         s_capturedPose               = false;
         s_drawWeapons                = false;
         s_liveHeadNode               = nullptr;
+        s_staticSkinOffsetZ          = 0.0f;
         s_sawValidBodySkin           = false;
         s_skinLumaHead               = -1.0f;
         s_skinLumaHeadTint           = -1.0f;
@@ -7142,12 +7147,24 @@ float4 PS_FxComposite(FULL_OUT input) : SV_Target
                 have = SafeReadBytes(&world, table, sizeof(world));
             }
             const RE::NiTransform* at = table;   // where world was read from
+            // High Heels through RaceMenu/NiOverride can update the live bone chain after this skin's cached
+            // bone-world entry was filled. The FaceGen head already follows the chain, so a stale entry would draw
+            // the body at the old height and leave a gap at the neck.
+            RE::NiAVObject* bone = nullptr;
+            RE::NiTransform boneWorld{};
+            const bool haveBone = si->bones && SafeReadBytes(&bone, si->bones + i, sizeof(bone)) && bone &&
+                                  SafeReadBytes(&boneWorld, &bone->world, sizeof(boneWorld));
+            if (have && haveBone &&
+                ActorCollectCore::SkinWorldTableIsStale(world.translate.x, world.translate.y, world.translate.z,
+                                                        boneWorld.translate.x, boneWorld.translate.y, boneWorld.translate.z)) {
+                world = boneWorld;
+                at    = &bone->world;
+            }
             if (!have) {
                 // Without a bones[] array a bone the table misses has no
                 // place: the skin root would collapse it there unseen.
                 if (!si->bones) return "a bone with no transform";
-                RE::NiAVObject* bone = nullptr;
-                SafeReadBytes(&bone, si->bones + i, sizeof(bone));
+                if (!bone) SafeReadBytes(&bone, si->bones + i, sizeof(bone));
                 RE::NiAVObject* src = bone ? bone : si->rootParent;
                 if (!src) return "a bone with no transform";
                 world = src->world;
@@ -11385,13 +11402,14 @@ float4 PS_FxComposite(FULL_OUT input) : SV_Target
     static auto& s_actorImageRegs = NeverDestroyed<std::unordered_map<std::string, ActorImageReg>>();
 
     // An actor view's display hints (Host's ApplyHints; the API's "pose", "motion", "weapons", "floor", "lighting",
-    // "freeze", "aim" and "scale"). The view's own: another view of the same actor may draw them otherwise.
+    // "backdrop", "freeze", "aim" and "scale"). The view's own: another view of the same actor may draw them otherwise.
     struct ViewHints
     {
         bool                       captured = false;   // the captured pose, else the classic doll
         bool                       motion   = false;   // the captured view follows the NPC
         bool                       weapons  = true;
         bool                       floor    = true;
+        bool                       transparentBackdrop = false;
         MirrorLightingCore::Preset lighting = MirrorLightingCore::kDefaultPreset;
         bool                       freeze   = false;   // draw the look held when it froze (FreezeCore, TendActorLive)
         StillShotCore::Aim         aim      = StillShotCore::Aim::kFigure;   // the camera faces the drawn head (FaceAimCore)
@@ -22973,6 +22991,13 @@ float4 PS_FxComposite(FULL_OUT input) : SV_Target
         ActorViewScope scope(MakeActorView(view));
         const auto     p = MirrorLightingCore::ParsePreset(preset);
         if (std::exchange(ActorHints().lighting, p) != p) ActorImg().dirty = true;
+    }
+
+    void MannequinRenderer::SetTransparentBackdrop(std::uint32_t view, bool on)
+    {
+        LiveLock       lock;
+        ActorViewScope scope(MakeActorView(view));
+        if (std::exchange(ActorHints().transparentBackdrop, on) != on) ActorImg().dirty = true;
     }
 
     // Any other word than face or figure is the default, figure. A change redraws; the face camera starts where the

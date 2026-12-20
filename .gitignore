@@ -1,4 +1,6 @@
 # build output
+/build/
+/output/
 /native/*.dll
 /native/*.pdb
 /dist/
