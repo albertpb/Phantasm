@@ -7468,6 +7468,13 @@ float4 PS_FxComposite(FULL_OUT input) : SV_Target
                     if (s_drawWeapons) RigidBindReparent(geom, actor, worldMat);
                 } else {
                     restPalette = BuildRestPalette(rd.skinInstance.get(), geom, actor);
+                    // Body replacers and many outfits retain a skin instance for
+                    // their material data but have no bones. RaceMenu's High
+                    // Heels raises the skeleton, not these root-space meshes.
+                    if (!restPalette && rd.skinInstance->numMatrices == 0 &&
+                        s_staticSkinOffsetZ != 0.0f) {
+                        worldMat = XMMatrixMultiply(worldMat, XMMatrixTranslation(0.0f, 0.0f, s_staticSkinOffsetZ));
+                    }
                 }
             }
         } else {
@@ -14572,6 +14579,27 @@ float4 PS_FxComposite(FULL_OUT input) : SV_Target
                 headLabel = fmt::format("bind (skin '{}')", bm->headSource);
             }
             ArmHeadReparent(s_liveHeadNode, headBoneWorld, actor, headLabel);
+        }
+        // High Heels changes the live skeleton's height while an unskinned
+        // body/armor mesh remains attached at the actor root. Measure that
+        // difference against the race skeleton's authored head, so only the
+        // root-space meshes need a translation in the classic pose.
+        if (!s_capturedPose && s_liveHeadNode) {
+            if (const SkeletonNif* nif = ResolveSkeletonNif(actor); nif && nif->headFound) {
+                XMMATRIX drawnHead = NiTransformToXM(s_liveHeadNode->world);
+                if (bindHeadWon) {
+                    drawnHead = headBoneWorld;
+                } else if (const XMMATRIX* rest = RestWorldOf(s_liveHeadNode)) {
+                    drawnHead = *rest;
+                }
+                const XMMATRIX authoredHead = XMMatrixMultiply(nif->headFromRoot, NiTransformToXM(root->world));
+                const float offset = XMVectorGetZ(drawnHead.r[3]) - XMVectorGetZ(authoredHead.r[3]);
+                if (std::isfinite(offset) && std::fabs(offset) > 0.5f) {
+                    s_staticSkinOffsetZ = offset;
+                    SKSE::log::info("MannequinRenderer: {:08X} applies {:.1f}u High Heels offset to root-space "
+                                    "body and armor meshes", actor->GetFormID(), offset);
+                }
+            }
         }
         if (headAboveFeet) {
             // What the view draws: the live head as captured; in the classic pose the drawn head, else the rest
@@ -21959,11 +21987,13 @@ float4 PS_FxComposite(FULL_OUT input) : SV_Target
         }
 
         // ── Pass 1: figure into the supersampled offscreen ──────────
-        // The preset's backdrop (the studio preset's is dark).
-        // A shot's ground is transparent black: the strand blend and the cutout's downscale mix the clear colour into
-        // the edges.
-        const float backdrop[4] = { portrait ? 0.0f : look.background.r, portrait ? 0.0f : look.background.g,
-                                    portrait ? 0.0f : look.background.b, portrait ? 0.0f : 1.0f };
+        // A portrait and a transparent-backdrop view start on transparent black, so the strand blend mixes clear
+        // pixels into the edges. Ordinary live views retain their lighting preset's opaque backdrop.
+        const bool transparentBackdrop = portrait || ActorHints().transparentBackdrop;
+        const float backdrop[4] = { transparentBackdrop ? 0.0f : look.background.r,
+                                    transparentBackdrop ? 0.0f : look.background.g,
+                                    transparentBackdrop ? 0.0f : look.background.b,
+                                    transparentBackdrop ? 0.0f : 1.0f };
         const D3D11_VIEWPORT vp = BeginLiveOffscreenPass(context, gpu, plan, backdrop);
         ID3D11Buffer* cb = gpu->constantBuffer.Get();
 

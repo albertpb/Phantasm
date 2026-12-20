@@ -198,6 +198,8 @@ if(MSVC)
             /Zc:preprocessor
             /external:anglebrackets
             /external:W0
+            # MannequinRenderer.cpp's shader strings and renderer specializations exceed COFF's default section limit.
+            /bigobj
             /utf-8
             /Zi
         )
